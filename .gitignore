@@ -1,0 +1,19 @@
+# Dependencias (muy pesadas, se reinstalan con npm install)
+node_modules/
+backend/node_modules/
+frontend/node_modules/
+
+# Variables secretas (contraseñas, claves)
+.env
+backend/.env
+
+# Archivos del sistema operativo
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
+
+# Carpeta de build (se genera automáticamente)
+frontend/dist/

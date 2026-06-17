@@ -47,8 +47,8 @@ function MisEntradas() {
         )}
 
         <div className="space-y-4">
-          {entradas.map(entrada => (
-            <div key={entrada.codentrada}
+          {entradas.map((entrada, idx) => (
+            <div key={idx}
               className="bg-gray-800 rounded-xl p-5 flex flex-col sm:flex-row justify-between gap-4">
 
               <div>
@@ -77,7 +77,7 @@ function MisEntradas() {
                   </p>
                 </div>
                 <Link
-                  to={`/entrada/${entrada.codentrada}`}
+                  to={`/entrada/${entrada.codentradaPrincipal}`}
                   className="bg-gray-700 hover:bg-gray-600 text-sm px-4 py-1 rounded-lg transition"
                 >
                   Ver detalle

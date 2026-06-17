@@ -52,14 +52,16 @@ async function detalleFuncion(req, res, next) {
 
 // =========================================================
 // GET /api/v1/funciones/:id/asientos
-// Mapa completo de asientos de la sala para esta función.
-// Marca cuáles están OCUPADOS (tienen entrada) y cuáles LIBRES.
+// Mapa completo de asientos FÍSICOS de la sala (pre-existentes
+// en la tabla "asiento"). Marca cuáles están OCUPADOS para
+// ESTA función específica (consultando entrada.codasiento)
+// y cuáles están LIBRES.
 // =========================================================
 async function asientosDeFuncion(req, res, next) {
   try {
     const { id } = req.params;
 
-    // Primero obtenemos la sala de esta función
+    // Sala de esta función
     const funcionResult = await pool.query(
       `SELECT f.codfuncion, f.codsala, s.nrobutacas
        FROM funcion f
@@ -74,60 +76,51 @@ async function asientosDeFuncion(req, res, next) {
 
     const { codsala, nrobutacas } = funcionResult.rows[0];
 
-    // Asientos YA OCUPADOS en esta función
+    // Todos los asientos FÍSICOS de la sala (ya deben existir en la BD)
+    const asientosResult = await pool.query(
+      `SELECT codasiento, fila, nroasiento
+       FROM asiento
+       WHERE codsala = $1
+       ORDER BY fila, nroasiento`,
+      [codsala]
+    );
+
+    // Asientos ocupados para ESTA función (entrada.codasiento ya es directo)
     const ocupadosResult = await pool.query(
-      `SELECT a.fila, a.nroasiento
-       FROM asiento a
-       INNER JOIN entrada e ON e.codentrada = a.codentrada
-       WHERE e.codfuncion = $1`,
+      `SELECT codasiento FROM entrada WHERE codfuncion = $1`,
       [id]
     );
+    const ocupados = new Set(ocupadosResult.rows.map(r => r.codasiento));
 
-    // Creamos un Set para búsqueda rápida: "A-1", "A-2", etc.
-    const ocupados = new Set(
-      ocupadosResult.rows.map(a => `${a.fila}-${a.nroasiento}`)
-    );
-
-    // Generamos el mapa completo de asientos de la sala.
-    // Usamos filas de letras (A, B, C...) y nroasiento 1..N por fila.
-    // Calculamos asumiendo 10 asientos por fila (configurable).
-    const ASIENTOS_POR_FILA = 10;
-    const totalFilas = Math.ceil(nrobutacas / ASIENTOS_POR_FILA);
-    const letras = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-
-    const mapaAsientos = [];
-    let contadorTotal = 0;
-
-    for (let f = 0; f < totalFilas && contadorTotal < nrobutacas; f++) {
-      const fila = letras[f];
-      const asientosEnFila = [];
-
-      for (let n = 1; n <= ASIENTOS_POR_FILA && contadorTotal < nrobutacas; n++) {
-        const clave = `${fila}-${n}`;
-        asientosEnFila.push({
-          fila,
-          nroasiento: n,
-          estado: ocupados.has(clave) ? 'OCUPADO' : 'LIBRE'
-        });
-        contadorTotal++;
-      }
-
-      mapaAsientos.push({ fila, asientos: asientosEnFila });
+    // Agrupar por fila para el mapa visual
+    const filasMap = {};
+    for (const asiento of asientosResult.rows) {
+      const fila = asiento.fila.trim();
+      if (!filasMap[fila]) filasMap[fila] = [];
+      filasMap[fila].push({
+        codasiento: asiento.codasiento,
+        nroasiento: asiento.nroasiento,
+        estado: ocupados.has(asiento.codasiento) ? 'OCUPADO' : 'LIBRE'
+      });
     }
+
+    const mapa = Object.keys(filasMap)
+      .sort()
+      .map(fila => ({ fila, asientos: filasMap[fila] }));
 
     res.json({
       codsala,
       nrobutacas,
-      ocupados: ocupadosResult.rows.length,
-      libres: nrobutacas - ocupadosResult.rows.length,
-      mapa: mapaAsientos
+      totalAsientosFisicos: asientosResult.rows.length,
+      ocupados: ocupados.size,
+      libres: asientosResult.rows.length - ocupados.size,
+      mapa
     });
 
   } catch (error) {
     next(error);
   }
 }
-
 // =========================================================
 // GET /api/v1/funciones
 // Lista funciones del día o por fecha.

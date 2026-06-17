@@ -20,8 +20,22 @@ app.use(helmet());
 // 2. CORS: permite que el frontend (React en otro puerto) pueda
 //    hacer peticiones a este backend. Sin esto, el navegador
 //    bloquearía las peticiones por "política de mismo origen".
+// En producción, el frontend vivirá en otra URL (Vercel).
+// FRONTEND_URL se define en las variables de entorno de Render.
+const allowedOrigins = [
+  'http://localhost:5173',
+  process.env.FRONTEND_URL
+].filter(Boolean); // filtra valores undefined si FRONTEND_URL no está definida aún
+
 app.use(cors({
-  origin: 'http://localhost:5173', // puerto por defecto de Vite
+  origin: function (origin, callback) {
+    // Permitir peticiones sin "origin" (ej: Postman, Thunder Client) o de la lista permitida
+    if (!origin || allowedOrigins.includes(origin)) {
+      callback(null, true);
+    } else {
+      callback(new Error('No permitido por CORS'));
+    }
+  },
   credentials: true
 }));
 
@@ -68,12 +82,16 @@ app.get('/api/v1/db-check', async (req, res, next) => {
 });
 
 
+
 // ===== RUTAS PRINCIPALES =====
-app.use('/api/v1/auth',    require('./routes/authRoutes'));
+app.use('/api/v1/auth',      require('./routes/authRoutes'));
 app.use('/api/v1/peliculas', require('./routes/peliculaRoutes'));
 app.use('/api/v1/funciones', require('./routes/funcionRoutes'));
 app.use('/api/v1/entradas',  require('./routes/entradaRoutes'));
+app.use('/api/v1/cajero',    require('./routes/cajeroRoutes'));
+app.use('/api/v1/admin',     require('./routes/adminRoutes'));
 app.use('/api/v1',           require('./routes/catalogoRoutes'));
+//app.use('/api/v1/setup', require('./routes/setupRoutes'));
 
 // ===== MANEJO DE RUTAS NO ENCONTRADAS (404) =====
 // Si ninguna ruta de arriba coincide, llegamos aquí

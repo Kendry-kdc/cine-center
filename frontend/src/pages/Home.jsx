@@ -45,6 +45,7 @@ function Home() {
         const res = await api.get('/peliculas', { params });
         setPeliculas(res.data.peliculas);
       } catch (err) {
+        console.error('Error al cargar cartelera:', err);
         setError('No se pudo cargar la cartelera. Intenta de nuevo.');
       } finally {
         setCargando(false);

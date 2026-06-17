@@ -46,10 +46,21 @@ function Navbar() {
 
             {/* ===== ENLACES SOLO PARA ADMIN ===== */}
             {isAdmin && (
-              <Link to="/admin/dashboard" className="hover:text-red-400 transition">
-                Panel Admin
-              </Link>
-            )}
+  <>
+    <Link to="/admin/dashboard" className="hover:text-red-400 transition">
+      Dashboard
+    </Link>
+    <Link to="/admin/peliculas" className="hover:text-red-400 transition">
+      Películas
+    </Link>
+    <Link to="/admin/funciones" className="hover:text-red-400 transition">
+      Funciones
+    </Link>
+    <Link to="/admin/usuarios" className="hover:text-red-400 transition">
+      Usuarios
+    </Link>
+  </>
+)}
           </div>
 
           {/* ===== SECCIÓN DERECHA: SESIÓN ===== */}

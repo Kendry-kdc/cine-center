@@ -2,40 +2,54 @@
 //
 // Controller para compra de entradas (cliente online y cajero presencial)
 // y consulta del historial del cliente.
+//
+// ⚠️ MODELO ACTUALIZADO (estructura real de la BD):
+// - "asiento" son butacas físicas PRE-EXISTENTES por sala (no se crean al comprar).
+// - "entrada" es 1 fila POR ASIENTO vendido (codasiento es NOT NULL y único por función,
+//   validado por el trigger control_entrada()).
+// - coddescuento es OBLIGATORIO siempre (NOT NULL), incluso en venta presencial.
+// - preciofinal lo calcula automáticamente el trigger validar_entrada() en la BD;
+//   nosotros solo enviamos preciobase.
+// - Comprar "varios asientos" = crear varias filas en "entrada", una por asiento,
+//   todas con el mismo codfuncion, mismo cliente/cajero y mismo descuento.
 
 const { pool } = require('../database/connection');
 
 // =========================================================
 // POST /api/v1/entradas
-// Crea una entrada con sus asientos en una transacción.
-// Body: { codfuncion, asientos: [{fila, nroasiento}], coddescuento? }
+// Body: { codfuncion, codasientos: [123, 124, ...], coddescuento, cicliente? }
 //
-// - Si ventainternet=true  → lo llama el cliente (desde React)
-// - Si ventainternet=false → lo llama el cajero (desde React)
+// - codasientos: array de codasiento (PK de la tabla asiento), NO fila/nroasiento.
+//   El frontend los obtiene de GET /funciones/:id/asientos (ver más abajo el ajuste).
+// - coddescuento: OBLIGATORIO siempre ahora (NOT NULL en la BD).
 // =========================================================
 async function crearEntrada(req, res, next) {
-  const client = await pool.connect(); // cliente del pool para transacción
+  const client = await pool.connect();
   try {
-    const { codfuncion, asientos, coddescuento, cicliente } = req.body;
-    const usuarioActual = req.user; // viene del authMiddleware
+    const { codfuncion, codasientos, coddescuento, cicliente } = req.body;
+    const usuarioActual = req.user;
 
     // ===== VALIDACIONES BÁSICAS =====
-    if (!codfuncion || !asientos || asientos.length === 0) {
+    if (!codfuncion || !codasientos || codasientos.length === 0) {
       return res.status(400).json({
-        error: 'Se requiere codfuncion y al menos un asiento'
+        error: 'Se requiere codfuncion y al menos un asiento (codasientos)'
       });
     }
 
-    // ===== DETERMINAR CI DEL CLIENTE Y CAJERO SEGÚN ROL =====
+    if (!coddescuento) {
+      return res.status(400).json({
+        error: 'El descuento es obligatorio para registrar una entrada'
+      });
+    }
+
+    // ===== DETERMINAR CLIENTE Y CAJERO SEGÚN ROL =====
     let ciclienteFinal, cicajeroFinal, esInternet;
 
     if (usuarioActual.tipousuario === 'CLIENTE') {
-      // Compra online: el cliente es quien está logueado
       ciclienteFinal = usuarioActual.ci;
       cicajeroFinal = null;
       esInternet = true;
     } else if (usuarioActual.tipousuario === 'CAJERO') {
-      // Venta presencial: el cajero busca al cliente por CI
       if (!cicliente) {
         return res.status(400).json({ error: 'El cajero debe indicar el CI del cliente' });
       }
@@ -46,87 +60,67 @@ async function crearEntrada(req, res, next) {
       return res.status(403).json({ error: 'Solo CLIENTE o CAJERO pueden crear entradas' });
     }
 
-    // ===== VALIDACIÓN: INTERNET REQUIERE DESCUENTO =====
-    // Regla de negocio RN-02 de tu BD
-    if (esInternet && !coddescuento) {
-      return res.status(400).json({
-        error: 'Las compras online requieren seleccionar un descuento'
-      });
-    }
-
-    // ===== OBTENER PRECIO BASE DE LA FUNCIÓN =====
-    // Calculamos precio base como 50 (ajusta según tu BD o agrega columna precio)
+    // ===== PRECIO BASE POR ASIENTO =====
+    // Ajusta este valor si tu negocio define un precio distinto por sala/función.
     const PRECIO_BASE = 50;
 
-    // ===== CALCULAR PRECIO FINAL CON DESCUENTO =====
-    let preciofinal = PRECIO_BASE * asientos.length;
-
-    if (coddescuento) {
-      const descResult = await client.query(
-        'SELECT porcentaje FROM descuento WHERE coddescuento = $1',
-        [coddescuento]
-      );
-      if (descResult.rows.length > 0) {
-        const porcentaje = parseFloat(descResult.rows[0].porcentaje);
-        preciofinal = preciofinal * (1 - porcentaje / 100);
-        preciofinal = Math.round(preciofinal * 100) / 100;
-      }
-    }
-
-    // ===== TRANSACCIÓN =====
-    // Todo el INSERT debe ocurrir junto: si un asiento falla, se revierte todo
+    // ===== TRANSACCIÓN: 1 FILA DE ENTRADA POR CADA ASIENTO =====
     await client.query('BEGIN');
 
-    // Insertar la entrada principal
-    const entradaResult = await client.query(
-      `INSERT INTO entrada
-        (coddescuento, cicliente, cicajero, fechacompra, preciobase, preciofinal, ventainternet, codfuncion)
-       VALUES ($1, $2, $3, CURRENT_DATE, $4, $5, $6, $7)
-       RETURNING codentrada`,
-      [
-        coddescuento || null,
-        ciclienteFinal,
-        cicajeroFinal,
-        PRECIO_BASE * asientos.length,
-        preciofinal,
-        esInternet,
-        codfuncion
-      ]
-    );
+    const codentradasCreadas = [];
 
-    const codentrada = entradaResult.rows[0].codentrada;
-
-    // Insertar cada asiento (el trigger de BD verifica duplicados y capacidad)
-    for (const asiento of asientos) {
-      await client.query(
-        `INSERT INTO asiento (codentrada, codsala, fila, nroasiento)
-         SELECT $1, f.codsala, $2, $3
-         FROM funcion f WHERE f.codfuncion = $4`,
-        [codentrada, asiento.fila, asiento.nroasiento, codfuncion]
+    for (const codasiento of codasientos) {
+      // El trigger validar_entrada() calcula preciofinal automáticamente
+      // a partir de preciobase y coddescuento, así que no lo enviamos.
+      const result = await client.query(
+        `INSERT INTO entrada
+          (coddescuento, cicliente, cicajero, codfuncion, codasiento, fechacompra, preciobase, preciofinal, ventainternet)
+         VALUES ($1, $2, $3, $4, $5, CURRENT_DATE, $6, $6, $7)
+         RETURNING codentrada, preciofinal`,
+        [
+          coddescuento,
+          ciclienteFinal,
+          cicajeroFinal,
+          codfuncion,
+          codasiento,
+          PRECIO_BASE,
+          esInternet
+        ]
       );
+      // preciofinal enviado como placeholder ($6 = preciobase); el trigger lo recalcula
+      // con el descuento real antes de guardar (BEFORE INSERT sobrescribe NEW.preciofinal).
+      codentradasCreadas.push(result.rows[0]);
     }
 
     await client.query('COMMIT');
 
+    const totalFinal = codentradasCreadas.reduce(
+      (sum, e) => sum + parseFloat(e.preciofinal), 0
+    );
+
     res.status(201).json({
-      message: 'Entrada registrada correctamente',
-      codentrada,
-      preciofinal,
-      asientos: asientos.length
+      message: 'Entrada(s) registrada(s) correctamente',
+      codentradas: codentradasCreadas.map(e => e.codentrada),
+      cantidadAsientos: codentradasCreadas.length,
+      preciofinal: totalFinal.toFixed(2)
     });
 
   } catch (error) {
     await client.query('ROLLBACK');
-    // Los errores de triggers de PostgreSQL vienen en error.message
+    // Aquí llegan los mensajes de los triggers de PostgreSQL:
+    // control_entrada() -> asiento ocupado / sala incorrecta
+    // validar_entrada() -> cliente/cajero inválido, descuento inexistente, promo activa, etc.
     next(error);
   } finally {
-    client.release(); // devuelve la conexión al pool
+    client.release();
   }
 }
 
 // =========================================================
 // GET /api/v1/entradas/mis-entradas
 // Historial de entradas del cliente autenticado.
+// Como ahora 1 fila = 1 asiento, agrupamos por (codfuncion, fechacompra)
+// para mostrarlas como "una compra" con varios asientos en el frontend.
 // =========================================================
 async function misEntradas(req, res, next) {
   try {
@@ -139,6 +133,7 @@ async function misEntradas(req, res, next) {
         e.preciobase,
         e.preciofinal,
         e.ventainternet,
+        e.codfuncion,
         TRIM(p.titulodistribucion) AS pelicula,
         f.fecha                    AS fechafuncion,
         f.horainicio,
@@ -146,24 +141,56 @@ async function misEntradas(req, res, next) {
         TRIM(su.nombresucursal)    AS sucursal,
         TRIM(d.descripciondescuento) AS descuento,
         d.porcentaje,
-        (
-          SELECT STRING_AGG(a.fila || a.nroasiento::text, ', ')
-          FROM asiento a WHERE a.codentrada = e.codentrada
-        ) AS asientos
+        a.fila,
+        a.nroasiento
       FROM entrada e
       INNER JOIN funcion f   ON f.codfuncion = e.codfuncion
       INNER JOIN pelicula p  ON p.codpelicula = f.codpelicula
       INNER JOIN sala s      ON s.codsala = f.codsala
       INNER JOIN sucursal su ON su.codsucursal = s.codsucursal
+      INNER JOIN asiento a   ON a.codasiento = e.codasiento
       LEFT JOIN descuento d  ON d.coddescuento = e.coddescuento
       WHERE e.cicliente = $1
-      ORDER BY e.fechacompra DESC`,
+      ORDER BY e.fechacompra DESC, e.codfuncion, a.fila, a.nroasiento`,
       [ci]
     );
 
+    // ===== AGRUPAR POR COMPRA (mismo codfuncion + fechacompra) =====
+    // Para que el frontend vea "1 compra con 3 asientos" en vez de 3 filas sueltas.
+    const grupos = {};
+    for (const row of result.rows) {
+      const clave = `${row.codfuncion}-${row.fechacompra}`;
+      if (!grupos[clave]) {
+        grupos[clave] = {
+          codentradas: [],
+          pelicula: row.pelicula,
+          fechafuncion: row.fechafuncion,
+          horainicio: row.horainicio,
+          sala: row.sala,
+          sucursal: row.sucursal,
+          descuento: row.descuento,
+          porcentaje: row.porcentaje,
+          ventainternet: row.ventainternet,
+          fechacompra: row.fechacompra,
+          asientos: [],
+          preciofinal: 0
+        };
+      }
+      grupos[clave].codentradas.push(row.codentrada);
+      grupos[clave].asientos.push(`${row.fila.trim()}${row.nroasiento}`);
+      grupos[clave].preciofinal += parseFloat(row.preciofinal);
+    }
+
+    const entradasAgrupadas = Object.values(grupos).map(g => ({
+      ...g,
+      asientos: g.asientos.join(', '),
+      preciofinal: g.preciofinal.toFixed(2),
+      codentradaPrincipal: g.codentradas[0] // usado para el link "Ver detalle"
+    }));
+
     res.json({
-      total: result.rows.length,
-      entradas: result.rows
+      total: entradasAgrupadas.length,
+      entradas: entradasAgrupadas
     });
 
   } catch (error) {
@@ -173,7 +200,9 @@ async function misEntradas(req, res, next) {
 
 // =========================================================
 // GET /api/v1/entradas/:id
-// Detalle de una entrada específica.
+// Detalle de una entrada específica (un solo asiento).
+// Si quieres ver "toda la compra", el frontend puede usar
+// codfuncion + fechacompra desde mis-entradas en vez de esta ruta.
 // =========================================================
 async function detalleEntrada(req, res, next) {
   try {
@@ -194,12 +223,15 @@ async function detalleEntrada(req, res, next) {
         f.horafin,
         TRIM(s.nombresala) AS sala,
         TRIM(su.nombresucursal) AS sucursal,
-        TRIM(d.descripciondescuento) AS descuento
+        TRIM(d.descripciondescuento) AS descuento,
+        a.fila,
+        a.nroasiento
       FROM entrada e
       INNER JOIN funcion f   ON f.codfuncion = e.codfuncion
       INNER JOIN pelicula p  ON p.codpelicula = f.codpelicula
       INNER JOIN sala s      ON s.codsala = f.codsala
       INNER JOIN sucursal su ON su.codsucursal = s.codsucursal
+      INNER JOIN asiento a   ON a.codasiento = e.codasiento
       LEFT JOIN descuento d  ON d.coddescuento = e.coddescuento
       WHERE e.codentrada = $1`,
       [id]
@@ -211,20 +243,26 @@ async function detalleEntrada(req, res, next) {
 
     const entrada = result.rows[0];
 
-    // Un cliente solo puede ver SUS propias entradas
     if (tipousuario === 'CLIENTE' && entrada.cicliente !== ci) {
       return res.status(403).json({ error: 'No tienes permiso para ver esta entrada' });
     }
 
-    // Asientos de esta entrada
-    const asientosResult = await pool.query(
-      `SELECT fila, nroasiento FROM asiento WHERE codentrada = $1 ORDER BY fila, nroasiento`,
+    // Traemos también las demás entradas de la MISMA compra
+    // (mismo codfuncion + fechacompra + cicliente) para mostrar todos los asientos juntos.
+    const compraResult = await pool.query(
+      `SELECT e.codentrada, a.fila, a.nroasiento, e.preciofinal
+       FROM entrada e
+       INNER JOIN asiento a ON a.codasiento = e.codasiento
+       WHERE e.codfuncion = (SELECT codfuncion FROM entrada WHERE codentrada = $1)
+         AND e.fechacompra = (SELECT fechacompra FROM entrada WHERE codentrada = $1)
+         AND e.cicliente = (SELECT cicliente FROM entrada WHERE codentrada = $1)
+       ORDER BY a.fila, a.nroasiento`,
       [id]
     );
 
     res.json({
       entrada,
-      asientos: asientosResult.rows
+      asientosCompra: compraResult.rows
     });
 
   } catch (error) {

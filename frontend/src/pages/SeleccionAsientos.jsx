@@ -43,12 +43,11 @@ function SeleccionAsientos() {
     cargar();
   }, [id]);
 
-  function toggleAsiento(fila, nroasiento) {
-    const clave = `${fila}-${nroasiento}`;
+  function toggleAsiento(codasiento) {
     setSeleccionados(prev =>
-      prev.includes(clave)
-        ? prev.filter(a => a !== clave)
-        : [...prev, clave]
+      prev.includes(codasiento)
+        ? prev.filter(a => a !== codasiento)
+        : [...prev, codasiento]
     );
   }
 
@@ -72,8 +71,8 @@ function SeleccionAsientos() {
       return;
     }
 
-    if (isCliente && !descuentoElegido) {
-      setError('Las compras online requieren seleccionar un descuento.');
+    if (!descuentoElegido) {
+      setError('Debes seleccionar un descuento para continuar.');
       return;
     }
 
@@ -81,20 +80,16 @@ function SeleccionAsientos() {
     setError('');
 
     try {
-      const asientosBody = seleccionados.map(clave => {
-        const [fila, nroasiento] = clave.split('-');
-        return { fila, nroasiento: parseInt(nroasiento) };
-      });
-
       const res = await api.post('/entradas', {
         codfuncion: parseInt(id),
-        asientos: asientosBody,
-        coddescuento: descuentoElegido ? parseInt(descuentoElegido) : null
+        codasientos: seleccionados,
+        coddescuento: parseInt(descuentoElegido)
       });
 
-      navigate(`/entrada/${res.data.codentrada}?nuevo=true`);
+      navigate(`/entrada/${res.data.codentradas[0]}?nuevo=true`);
 
     } catch (err) {
+      console.error('Error al procesar compra:', err);
       setError(err.response?.data?.error || 'Error al procesar la compra.');
       setComprando(false);
     }
@@ -142,16 +137,15 @@ function SeleccionAsientos() {
             <div key={fila} className="flex items-center gap-2 justify-center">
               <span className="text-gray-500 text-sm w-4">{fila}</span>
               <div className="flex gap-1 flex-wrap justify-center">
-                {asientos.map(({ nroasiento, estado }) => {
-                  const clave = `${fila}-${nroasiento}`;
-                  const seleccionado = seleccionados.includes(clave);
+                {asientos.map(({ codasiento, nroasiento, estado }) => {
+                  const seleccionado = seleccionados.includes(codasiento);
                   const ocupado = estado === 'OCUPADO';
 
                   return (
                     <button
-                      key={nroasiento}
+                      key={codasiento}
                       disabled={ocupado}
-                      onClick={() => !ocupado && toggleAsiento(fila, nroasiento)}
+                      onClick={() => !ocupado && toggleAsiento(codasiento)}
                       title={`${fila}${nroasiento}`}
                       className={`
                         w-8 h-8 rounded-t-lg text-xs font-bold transition
@@ -192,7 +186,7 @@ function SeleccionAsientos() {
           <p className="text-gray-300">
             Asientos seleccionados:{' '}
             <span className="text-white font-semibold">
-              {seleccionados.length > 0 ? seleccionados.join(', ') : 'Ninguno'}
+              {seleccionados.length > 0 ? `${seleccionados.length} asiento(s)` : 'Ninguno'}
             </span>
           </p>
 

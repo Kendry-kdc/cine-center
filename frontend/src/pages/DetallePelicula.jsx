@@ -21,6 +21,7 @@ function DetallePelicula() {
         setData(detRes.data);
         setFunciones(funRes.data.funciones);
       } catch (err) {
+        console.error('Error al cargar película:', err);
         setError('No se pudo cargar la película.');
       } finally {
         setCargando(false);
